@@ -240,6 +240,16 @@ declared optional in its package (`tools/package.py --bridge 1.6
   `read(name, value, size, &sequence)`: iDrive's own text, usually JSON
   (`{"gear":2}`); nothing until the car gives a value. In every form (a
   module or guest needs the runner of an NBT Manager after 0.5.3).
+  Car data can also drive the application's actions: a `CarDataProfile`
+  (`nbt/frontend/pad_profiles.hpp`) on `Profiles::car_data` lists rules
+  (a property, the JSON key in its value, and the action) and gates
+  (exact matches that must all hold before any rule acts, a missing value
+  closing the gate). A level rule holds its action while the number is
+  past its threshold; an edge rule pulses its action for `pulse_ms` when
+  the number rises or falls. The mapper polls the values each frame, so a
+  rule's action reaches the core like any other source's; the menu is not
+  driven by it. The profile names the properties the package subscribes
+  to, at most 16, and the package must sign the same names.
 - **Network** (`net`, signed `--bridge-net tcp:<port>@uap0+wfd0`): NBT Manager
   lets those connections in while the application runs;
   `Lifecycle::net_rules()` is the rules when they are open, else empty.
