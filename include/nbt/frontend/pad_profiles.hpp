@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nbt/app/back_gesture.hpp"
+#include "nbt/app/car_data.hpp"
 #include "nbt/app/input_mixer.hpp"
 #include "nbt/controller/input.hpp"
 #include "nbt/gamepad_wire.h"
@@ -35,6 +36,36 @@ struct PadProfile {
   uint32_t menu_button;  /* alone, opens it (0: none) */
 };
 
+/* Car data as input: named iDrive car-data properties driving the
+ * application's actions, read from NBT_CDS_DIR each frame the mapper polls.
+ * A rule reads one JSON number out of a property's value. Level rules hold
+ * their action while the number is past the threshold; edge rules pulse
+ * theirs when the number rises or falls. Gates are exact matches that must
+ * all hold before any rule acts (a missing value closes the gate). At most
+ * 16 distinct properties, the signed bridge-cds list's own limit. */
+struct CarDataRule {
+  enum Kind { kLevelHigh = 0, kLevelLow, kEdgeUp, kEdgeDown };
+  const char* property; /* CDS name, e.g. "driving.steeringWheel" */
+  const char* key;      /* JSON key in the value, e.g. "angle" */
+  int kind;
+  double threshold;     /* level rules: past this the action holds */
+  int action;           /* the application's action */
+  uint32_t pulse_ms;    /* edge rules: how long the pulse holds the action */
+};
+struct CarDataGate {
+  const char* property;
+  const char* key;
+  double value; /* exact match: the gate opens only then */
+};
+struct CarDataProfile {
+  const CarDataRule* rules;
+  size_t rule_count;
+  const CarDataGate* gates; /* all must match; none: always open */
+  size_t gate_count;
+};
+
+enum { kMaxCarDataRules = 32, kMaxCarDataProperties = 16 };
+
 /* How the iDrive controller plays: its keys, the knob's detents (each holds
  * its action for pulse_ms) and BACK: a tap is back_tap's action, a hold the
  * menu, a long hold quits (before NBT Manager's own escape). */
@@ -60,6 +91,8 @@ struct Profiles {
   const PadProfile* pad[NBT_GAMEPAD_FAMILY_MAX + 1];
   const ControllerProfile* controller;
   const KeyboardProfile* keyboard;
+  /* Car data driving actions (NULL: none). */
+  const CarDataProfile* car_data;
 };
 
 enum Command { kCommandNone = 0, kCommandMenu, kCommandQuit };
@@ -71,7 +104,7 @@ enum Command { kCommandNone = 0, kCommandMenu, kCommandQuit };
  * action as value. */
 class PadMapper {
  public:
-  enum Source { kPad = 0, kController, kKeyboard, kSources };
+  enum Source { kPad = 0, kController, kKeyboard, kCarData, kSources };
 
   explicit PadMapper(const Profiles& profiles);
   void set_sink(app::InputSink* sink) { mixer_.set_sink(sink); }
@@ -98,6 +131,8 @@ class PadMapper {
   const PadProfile* pad_profile() const;
   /* The controller's actions now: its keys, the knob's pulses, a BACK tap. */
   void refresh(uint64_t now_ms);
+  /* Car data's actions now: the gates, then the rules. */
+  void car_data_poll(uint64_t now_ms);
   void hold(Source source, int action, bool on);
   void set_source(Source source, const uint32_t (&next)[16]);
   void command(Command c);
@@ -115,6 +150,12 @@ class PadMapper {
   uint64_t now_ms_;
   app::BackGesture back_;
   Command pending_;
+  /* Car data: one value per rule, the pulse each edge rule holds. */
+  app::CarData car_data_;
+  bool car_data_ok_;
+  double car_last_[kMaxCarDataRules];
+  bool car_seen_[kMaxCarDataRules];
+  uint64_t car_pulse_until_[kMaxCarDataRules];
 };
 
 }  // namespace frontend

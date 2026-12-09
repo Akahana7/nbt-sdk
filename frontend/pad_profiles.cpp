@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "nbt/frontend/pad_profiles.hpp"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace nbt {
@@ -13,6 +15,52 @@ namespace {
 const int kStickPress = 16384, kStickRelease = 12000;     /* of 32767 */
 const int kTriggerPress = 16384, kTriggerRelease = 13107; /* of 65535: 25% / 20% */
 const uint32_t kTapMs = 120;                              /* how long a BACK tap holds its action */
+
+/* One JSON number out of a car-data value: the number after `"key":`.
+ * Values are iDrive's own text (at most 200 bytes); strtod reads the
+ * number, so "12.5", "-30" and "1" all work, and anything else fails. */
+bool car_data_number(const char* value, const char* key, double* out) {
+  if (!value || !key || !out) return false;
+  char needle[80];
+  if (snprintf(needle, sizeof(needle), "\"%s\":", key) >= static_cast<int>(sizeof(needle))) {
+    return false;
+  }
+  const char* at = strstr(value, needle);
+  if (!at) return false;
+  at += strlen(needle);
+  while (*at == ' ' || *at == '\t') ++at;
+  char* end = NULL;
+  const double number = strtod(at, &end);
+  if (end == at) return false;
+  *out = number;
+  return true;
+}
+
+/* A car-data property read once into the poll's collection, by name. */
+struct CarDataValue {
+  const char* name;
+  char text[201];
+  bool ok;
+};
+
+void car_data_collect(app::CarData* reader, CarDataValue* found, size_t* count,
+                      const char* name) {
+  if (!name || *count >= kMaxCarDataProperties) return;
+  for (size_t i = 0; i < *count; ++i) {
+    if (!strcmp(found[i].name, name)) return;
+  }
+  found[*count].name = name;
+  found[*count].ok =
+      reader->read(name, found[*count].text, sizeof(found[*count].text), NULL);
+  ++(*count);
+}
+
+const char* car_data_value(const CarDataValue* found, size_t count, const char* name) {
+  for (size_t i = 0; i < count; ++i) {
+    if (!strcmp(found[i].name, name)) return found[i].ok ? found[i].text : NULL;
+  }
+  return NULL;
+}
 
 void set_bit(uint32_t (&bits)[16], int action) {
   if (action >= 0 && action <= kMaxAction) {
@@ -41,9 +89,14 @@ PadMapper::PadMapper(const Profiles& profiles)
       controller_keys_(0),
       tap_until_(0),
       now_ms_(0),
-      pending_(kCommandNone) {
+      pending_(kCommandNone),
+      car_data_ok_(false) {
   memset(held_, 0, sizeof(held_));
   pulse_until_[0] = pulse_until_[1] = 0;
+  memset(car_last_, 0, sizeof(car_last_));
+  memset(car_seen_, 0, sizeof(car_seen_));
+  memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
+  if (profiles_.car_data) car_data_ok_ = car_data_.init();
   app::BackGestureConfig config;
   app::back_gesture_defaults(&config);
   back_.configure(config);
@@ -164,9 +217,85 @@ void PadMapper::host_key(int key, bool down) {
 
 Command PadMapper::poll(uint64_t now_ms) {
   refresh(now_ms);
+  car_data_poll(now_ms);
   const Command c = pending_;
   pending_ = kCommandNone;
   return c;
+}
+
+void PadMapper::car_data_poll(uint64_t now_ms) {
+  uint32_t next[16] = {0};
+  const CarDataProfile* profile = profiles_.car_data;
+  if (!profile || !car_data_ok_) {
+    set_source(kCarData, next);
+    return;
+  }
+  /* Read each distinct property once: the rules and the gates share them. */
+  CarDataValue found[kMaxCarDataProperties];
+  size_t count = 0;
+  for (size_t i = 0; i < profile->rule_count; ++i) {
+    car_data_collect(&car_data_, found, &count, profile->rules[i].property);
+  }
+  for (size_t i = 0; i < profile->gate_count; ++i) {
+    car_data_collect(&car_data_, found, &count, profile->gates[i].property);
+  }
+  /* The gates first: all must match, and a missing value closes the gate.
+   * Closed, the edges forget what they saw, so no stale edge fires when
+   * the gate opens again. */
+  bool open = true;
+  for (size_t i = 0; i < profile->gate_count; ++i) {
+    const CarDataGate& gate = profile->gates[i];
+    const char* text = car_data_value(found, count, gate.property);
+    double number = 0;
+    if (!text || !car_data_number(text, gate.key, &number) || number != gate.value) {
+      open = false;
+      break;
+    }
+  }
+  if (!open) {
+    for (size_t i = 0; i < profile->rule_count && i < kMaxCarDataRules; ++i) {
+      car_seen_[i] = false;
+    }
+    set_source(kCarData, next);
+    return;
+  }
+  for (size_t i = 0; i < profile->rule_count && i < kMaxCarDataRules; ++i) {
+    const CarDataRule& rule = profile->rules[i];
+    const char* text = car_data_value(found, count, rule.property);
+    double number = 0;
+    if (!text || !car_data_number(text, rule.key, &number)) {
+      /* No value: nothing held, and the edge forgets what it saw. */
+      car_seen_[i] = false;
+      continue;
+    }
+    switch (rule.kind) {
+      case CarDataRule::kLevelHigh:
+        if (number >= rule.threshold) set_bit(next, rule.action);
+        break;
+      case CarDataRule::kLevelLow:
+        if (number <= rule.threshold) set_bit(next, rule.action);
+        break;
+      case CarDataRule::kEdgeUp:
+        if (car_seen_[i] && number > car_last_[i]) {
+          car_pulse_until_[i] = now_ms + rule.pulse_ms;
+        }
+        break;
+      case CarDataRule::kEdgeDown:
+        if (car_seen_[i] && number < car_last_[i]) {
+          car_pulse_until_[i] = now_ms + rule.pulse_ms;
+        }
+        break;
+      default:
+        break;
+    }
+    if ((rule.kind == CarDataRule::kEdgeUp || rule.kind == CarDataRule::kEdgeDown) &&
+        now_ms < car_pulse_until_[i]) {
+      set_bit(next, rule.action);
+    }
+    car_last_[i] = number;
+    car_seen_[i] = true;
+  }
+  set_source(kCarData, next);
 }
 
 void PadMapper::refresh(uint64_t now_ms) {
@@ -206,6 +335,8 @@ void PadMapper::release_all() {
   /* The pad's buttons stay known: a chord still held does not open the menu again. */
   pulse_until_[0] = pulse_until_[1] = tap_until_ = 0;
   left_trigger_ = right_trigger_ = false;
+  memset(car_seen_, 0, sizeof(car_seen_));
+  memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
 }
 
 }  // namespace frontend
