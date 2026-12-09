@@ -256,6 +256,130 @@ void test_pad_mapper() {
   ++g_suites;
 }
 
+/* Car data as input: level rules hold their action past a threshold, edge
+ * rules pulse theirs when the number rises or falls, and the gates must all
+ * match before anything acts. */
+const CarDataRule kCarRules[] = {
+    {"driving.steeringWheel", "angle", CarDataRule::kLevelHigh, 30.0,
+     RETRO_DEVICE_ID_JOYPAD_RIGHT, 0},
+    {"driving.steeringWheel", "angle", CarDataRule::kLevelLow, -30.0,
+     RETRO_DEVICE_ID_JOYPAD_LEFT, 0},
+    {"driving.gear", "gear", CarDataRule::kEdgeUp, 0, RETRO_DEVICE_ID_JOYPAD_UP, 150},
+    {"driving.gear", "gear", CarDataRule::kEdgeDown, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, 150},
+    {"driving.acceleratorPedal", "position", CarDataRule::kLevelHigh, 20.0,
+     RETRO_DEVICE_ID_JOYPAD_A, 0},
+    {"driving.brakeContact", "brakeContact", CarDataRule::kLevelHigh, 0.5,
+     RETRO_DEVICE_ID_JOYPAD_B, 0},
+};
+const CarDataGate kCarGates[] = {
+    {"driving.gear", "gear", 3.0},
+    {"driving.speedActual", "speedActual", 0.0},
+};
+const CarDataProfile kCarData = {kCarRules, sizeof(kCarRules) / sizeof(kCarRules[0]), kCarGates,
+                                 sizeof(kCarGates) / sizeof(kCarGates[0])};
+
+void car_write(const char* dir, const char* name, const char* value) {
+  char file[512];
+  snprintf(file, sizeof(file), "nbt-bridge1-cds-%s", name);
+  char text[512];
+  snprintf(text, sizeof(text), "1 %s\n", value);
+  write_file(dir, file, text);
+}
+
+void test_car_data_input() {
+  char dir[64];
+  temp_dir(dir, sizeof(dir));
+  /* Parked: gear 3, standstill. */
+  car_write(dir, "driving.gear", "{\"gear\":3}");
+  car_write(dir, "driving.speedActual", "{\"speedActual\":0}");
+  car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":0.0}}");
+  car_write(dir, "driving.acceleratorPedal", "{\"acceleratorPedal\":{\"position\":0}}");
+  car_write(dir, "driving.brakeContact", "{\"brakeContact\":0}");
+  setenv("NBT_CDS_DIR", dir, 1);
+  Profiles profiles;
+  memset(&profiles, 0, sizeof(profiles));
+  profiles.car_data = &kCarData;
+  profiles.keyboard = &kKeyboard; /* the gate test below checks the keyboard still plays */
+  PadMapper* m = new PadMapper(profiles);
+  Edges edges;
+  m->set_sink(&edges);
+  /* The wheel past its threshold holds its direction; inside it, nothing. */
+  m->poll(0);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_LEFT) && !m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":45.0}}");
+  m->poll(1);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT) && !m->held(RETRO_DEVICE_ID_JOYPAD_LEFT));
+  car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":-45.0}}");
+  m->poll(2);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_LEFT) && !m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":29.9}}");
+  m->poll(3);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_LEFT) && !m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  /* The pedals: the accelerator past its threshold, the brake on its contact. */
+  car_write(dir, "driving.acceleratorPedal", "{\"acceleratorPedal\":{\"position\":50}}");
+  car_write(dir, "driving.brakeContact", "{\"brakeContact\":1}");
+  m->poll(4);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_A) && m->held(RETRO_DEVICE_ID_JOYPAD_B));
+  car_write(dir, "driving.acceleratorPedal", "{\"acceleratorPedal\":{\"position\":19}}");
+  car_write(dir, "driving.brakeContact", "{\"brakeContact\":0}");
+  m->poll(5);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_A) && !m->held(RETRO_DEVICE_ID_JOYPAD_B));
+  /* The gate closed: the wheel and the pedals stop acting, and the standard
+   * sources keep working. */
+  car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":45.0}}");
+  car_write(dir, "driving.speedActual", "{\"speedActual\":10}");
+  m->poll(6);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  m->host_key('x', true);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->host_key('x', false);
+  /* The gate open again: no stale gear edge from the closed gate, but the
+   * wheel acts at once. */
+  car_write(dir, "driving.speedActual", "{\"speedActual\":0}");
+  m->poll(7);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT) && !m->held(RETRO_DEVICE_ID_JOYPAD_UP) &&
+        !m->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
+  /* A gear change pulses its direction for 150 ms. */
+  car_write(dir, "driving.gear", "{\"gear\":4}");
+  m->poll(100);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_UP)); /* the gate closed on gear 4 */
+  car_write(dir, "driving.gear", "{\"gear\":3}");
+  m->poll(101);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_UP) && !m->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
+  /* With the gate widened to any gear, the edges fire: up on a rise, down
+   * on a fall, and only for the pulse. */
+  static const CarDataGate kAnyGear[] = {{"driving.speedActual", "speedActual", 0.0}};
+  static const CarDataProfile kAnyGearProfile = {
+      kCarRules, sizeof(kCarRules) / sizeof(kCarRules[0]), kAnyGear, 1};
+  profiles.car_data = &kAnyGearProfile;
+  PadMapper* n = new PadMapper(profiles);
+  n->set_sink(&edges);
+  n->poll(200);
+  car_write(dir, "driving.gear", "{\"gear\":4}");
+  n->poll(201);
+  CHECK(n->held(RETRO_DEVICE_ID_JOYPAD_UP) && !n->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
+  n->poll(350);
+  CHECK(n->held(RETRO_DEVICE_ID_JOYPAD_UP));
+  n->poll(351);
+  CHECK(!n->held(RETRO_DEVICE_ID_JOYPAD_UP));
+  car_write(dir, "driving.gear", "{\"gear\":3}");
+  n->poll(400);
+  CHECK(n->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
+  n->poll(550);
+  CHECK(!n->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
+  delete n;
+  /* Without a CDS directory: no car-data actions at all. */
+  unsetenv("NBT_CDS_DIR");
+  PadMapper* p = new PadMapper(profiles);
+  p->set_sink(&edges);
+  p->poll(600);
+  CHECK(!p->held(RETRO_DEVICE_ID_JOYPAD_RIGHT) && !p->held(RETRO_DEVICE_ID_JOYPAD_A));
+  delete p;
+  delete m;
+  unsetenv("NBT_CDS_DIR");
+  ++g_suites;
+}
+
 void test_hints() {
   CHECK(!strcmp(pad_button_name(NBT_GAMEPAD_FAMILY_XBOX, NBT_GAMEPAD_SOUTH), "A"));
   CHECK(!strcmp(pad_button_name(NBT_GAMEPAD_FAMILY_DUALSHOCK4, NBT_GAMEPAD_EAST), "Circle"));
@@ -548,6 +672,7 @@ int main() {
   test_pixel_convert();
   test_audio_queue();
   test_pad_mapper();
+  test_car_data_input();
   test_hints();
   test_save_file();
   test_save_writer();
