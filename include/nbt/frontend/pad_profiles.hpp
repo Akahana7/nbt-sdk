@@ -8,6 +8,7 @@
 #include "nbt/app/back_gesture.hpp"
 #include "nbt/app/car_data.hpp"
 #include "nbt/app/input_mixer.hpp"
+#include "nbt/app/settings.hpp"
 #include "nbt/controller/input.hpp"
 #include "nbt/gamepad_wire.h"
 
@@ -51,6 +52,13 @@ struct CarDataRule {
   double threshold;     /* level rules: past this the action holds */
   int action;           /* the application's action */
   uint32_t pulse_ms;    /* edge rules: how long the pulse holds the action */
+  /* A level rule's threshold from a numeric manager setting, when set:
+   * the setting's value times threshold_scale replaces threshold (a
+   * steering pair shares one setting, the low side scaling by -1). The
+   * front end applies the settings through PadMapper::apply_settings;
+   * an absent or non-numeric value keeps the built-in threshold. */
+  const char* threshold_setting;
+  double threshold_scale;
 };
 struct CarDataGate {
   const char* property;
@@ -93,6 +101,17 @@ struct Profiles {
   const KeyboardProfile* keyboard;
   /* Car data driving actions (NULL: none). */
   const CarDataProfile* car_data;
+  /* Choosing between the pad and car data by a manager setting (all NULL:
+   * both play at once, as before). When mode_setting names a setting, its
+   * value picks the source: car_data_mode's value lets car data play and
+   * mutes the pad, pad_mode's value lets the pad play and mutes car data,
+   * and any other value (or none) is automatic — the pad while one is
+   * connected, car data otherwise. The iDrive controller and the keyboard
+   * always play. The front end applies the settings through
+   * PadMapper::apply_settings. */
+  const char* mode_setting;
+  const char* car_data_mode;
+  const char* pad_mode;
 };
 
 enum Command { kCommandNone = 0, kCommandMenu, kCommandQuit };
@@ -108,6 +127,11 @@ class PadMapper {
 
   explicit PadMapper(const Profiles& profiles);
   void set_sink(app::InputSink* sink) { mixer_.set_sink(sink); }
+  /* The manager settings now: a car-data rule naming a threshold_setting
+   * takes its threshold from the setting's numeric value, and the
+   * Profiles' mode_setting picks the pad or car data (see Profiles).
+   * A source the setting mutes releases what it held at once. */
+  void apply_settings(const app::Settings& settings);
 
   void gamepad(const nbt_gamepad_wire_state& state, uint64_t now_ms);
   void controller(const nbt_controller_wire_state& state, const controller::Event& event,
@@ -129,6 +153,9 @@ class PadMapper {
   PadMapper& operator=(const PadMapper&);
 
   const PadProfile* pad_profile() const;
+  /* Whether each switchable source plays now (Profiles::mode_setting). */
+  bool pad_active() const;
+  bool car_data_active() const;
   /* The controller's actions now: its keys, the knob's pulses, a BACK tap. */
   void refresh(uint64_t now_ms);
   /* Car data's actions now: the gates, then the rules. */
@@ -150,12 +177,18 @@ class PadMapper {
   uint64_t now_ms_;
   app::BackGesture back_;
   Command pending_;
-  /* Car data: one value per rule, the pulse each edge rule holds. */
+  /* The mode setting's choice: -1 car data, 0 automatic, 1 the pad. Only
+   * read when Profiles::mode_setting is set. */
+  int mode_;
+  /* Car data: one value per rule, the pulse each edge rule holds, and the
+   * threshold a setting gave the rule (car_threshold_set_). */
   app::CarData car_data_;
   bool car_data_ok_;
   double car_last_[kMaxCarDataRules];
   bool car_seen_[kMaxCarDataRules];
   uint64_t car_pulse_until_[kMaxCarDataRules];
+  double car_threshold_[kMaxCarDataRules];
+  bool car_threshold_set_[kMaxCarDataRules];
 };
 
 }  // namespace frontend

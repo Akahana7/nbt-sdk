@@ -90,16 +90,65 @@ PadMapper::PadMapper(const Profiles& profiles)
       tap_until_(0),
       now_ms_(0),
       pending_(kCommandNone),
+      mode_(0),
       car_data_ok_(false) {
   memset(held_, 0, sizeof(held_));
   pulse_until_[0] = pulse_until_[1] = 0;
   memset(car_last_, 0, sizeof(car_last_));
   memset(car_seen_, 0, sizeof(car_seen_));
   memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
+  memset(car_threshold_, 0, sizeof(car_threshold_));
+  memset(car_threshold_set_, 0, sizeof(car_threshold_set_));
   if (profiles_.car_data) car_data_ok_ = car_data_.init();
   app::BackGestureConfig config;
   app::back_gesture_defaults(&config);
   back_.configure(config);
+}
+
+bool PadMapper::pad_active() const {
+  if (!profiles_.mode_setting) return true;
+  if (mode_ > 0) return true;
+  if (mode_ < 0) return false;
+  return family_ >= 0; /* automatic: the pad while one is connected */
+}
+
+bool PadMapper::car_data_active() const {
+  if (!profiles_.mode_setting) return true;
+  if (mode_ < 0) return true;
+  if (mode_ > 0) return false;
+  return family_ < 0; /* automatic: car data while no pad is connected */
+}
+
+void PadMapper::apply_settings(const app::Settings& settings) {
+  if (profiles_.mode_setting) {
+    const char* mode = settings.get(profiles_.mode_setting);
+    mode_ = mode && profiles_.car_data_mode && !strcmp(mode, profiles_.car_data_mode)
+                ? -1
+                : mode && profiles_.pad_mode && !strcmp(mode, profiles_.pad_mode) ? 1 : 0;
+    /* A source the setting just muted lets go at once, and car data
+     * forgets its edges so none fires stale when it plays again. */
+    uint32_t none[16] = {0};
+    if (!pad_active()) set_source(kPad, none);
+    if (!car_data_active()) {
+      set_source(kCarData, none);
+      memset(car_seen_, 0, sizeof(car_seen_));
+      memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
+    }
+  }
+  const CarDataProfile* profile = profiles_.car_data;
+  if (!profile) return;
+  for (size_t i = 0; i < profile->rule_count && i < kMaxCarDataRules; ++i) {
+    const CarDataRule& rule = profile->rules[i];
+    car_threshold_set_[i] = false;
+    if (!rule.threshold_setting) continue;
+    const char* text = settings.get(rule.threshold_setting);
+    if (!text) continue;
+    char* end = NULL;
+    const double value = strtod(text, &end);
+    if (end == text || *end != '\0') continue;
+    car_threshold_[i] = value * rule.threshold_scale;
+    car_threshold_set_[i] = true;
+  }
 }
 
 const PadProfile* PadMapper::pad_profile() const {
@@ -154,6 +203,15 @@ void PadMapper::gamepad(const nbt_gamepad_wire_state& state, uint64_t now_ms) {
   if (!state.connected || !p) {
     set_source(kPad, next);
     pad_buttons_ = 0;
+    return;
+  }
+  if (!pad_active()) {
+    /* Muted by the mode setting: the pad is tracked (family, buttons) so
+     * automatic mode and a later unmute start clean, but nothing it does
+     * reaches the application, menu chord included. */
+    set_source(kPad, next);
+    pad_buttons_ = state.buttons;
+    left_trigger_ = right_trigger_ = false;
     return;
   }
   for (size_t i = 0; i < p->button_count; ++i) {
@@ -226,7 +284,11 @@ Command PadMapper::poll(uint64_t now_ms) {
 void PadMapper::car_data_poll(uint64_t now_ms) {
   uint32_t next[16] = {0};
   const CarDataProfile* profile = profiles_.car_data;
-  if (!profile || !car_data_ok_) {
+  if (!profile || !car_data_ok_ || !car_data_active()) {
+    /* Muted by the mode setting (or unavailable): nothing held, and the
+     * edges forget what they saw, as behind a closed gate. */
+    memset(car_seen_, 0, sizeof(car_seen_));
+    memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
     set_source(kCarData, next);
     return;
   }
@@ -268,12 +330,13 @@ void PadMapper::car_data_poll(uint64_t now_ms) {
       car_seen_[i] = false;
       continue;
     }
+    const double threshold = car_threshold_set_[i] ? car_threshold_[i] : rule.threshold;
     switch (rule.kind) {
       case CarDataRule::kLevelHigh:
-        if (number >= rule.threshold) set_bit(next, rule.action);
+        if (number >= threshold) set_bit(next, rule.action);
         break;
       case CarDataRule::kLevelLow:
-        if (number <= rule.threshold) set_bit(next, rule.action);
+        if (number <= threshold) set_bit(next, rule.action);
         break;
       case CarDataRule::kEdgeUp:
         if (car_seen_[i] && number > car_last_[i]) {

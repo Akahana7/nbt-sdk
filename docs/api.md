@@ -246,7 +246,17 @@ declared optional in its package (`tools/package.py --bridge 1.6
   (exact matches that must all hold before any rule acts, a missing value
   closing the gate). A level rule holds its action while the number is
   past its threshold; an edge rule pulses its action for `pulse_ms` when
-  the number rises or falls. The mapper polls the values each frame, so a
+  the number rises or falls. A level rule may name a numeric manager
+  setting (`threshold_setting`, with `threshold_scale`): the setting's
+  value times the scale replaces the threshold, so a steering pair can
+  share one setting with scales 1 and -1. The retro front end applies
+  the settings as they change (`PadMapper::apply_settings`); an absent
+  or non-numeric value keeps the built-in threshold. `Profiles` can also
+  name a `mode_setting` choosing between car data and the gamepad: the
+  `car_data_mode` value mutes the pad, the `pad_mode` value mutes car
+  data, and any other value is automatic (the pad while one is connected,
+  car data otherwise); without it both play at once. The iDrive controller
+  and the keyboard always play. The mapper polls the values each frame, so a
   rule's action reaches the core like any other source's; the menu is not
   driven by it. The profile names the properties the package subscribes
   to, at most 16, and the package must sign the same names.

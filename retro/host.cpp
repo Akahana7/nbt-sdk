@@ -87,6 +87,7 @@ void apply_settings(Host& h) {
     h.pcm.set_route_wanted(sound);
   }
   h.options.apply(s);
+  h.mapper.apply_settings(s);
   h.screen_dirty = true;
 }
 

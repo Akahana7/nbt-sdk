@@ -261,15 +261,17 @@ void test_pad_mapper() {
  * match before anything acts. */
 const CarDataRule kCarRules[] = {
     {"driving.steeringWheel", "angle", CarDataRule::kLevelHigh, 30.0,
-     RETRO_DEVICE_ID_JOYPAD_RIGHT, 0},
+     RETRO_DEVICE_ID_JOYPAD_RIGHT, 0, "steer", 1.0},
     {"driving.steeringWheel", "angle", CarDataRule::kLevelLow, -30.0,
-     RETRO_DEVICE_ID_JOYPAD_LEFT, 0},
-    {"driving.gear", "gear", CarDataRule::kEdgeUp, 0, RETRO_DEVICE_ID_JOYPAD_UP, 150},
-    {"driving.gear", "gear", CarDataRule::kEdgeDown, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, 150},
+     RETRO_DEVICE_ID_JOYPAD_LEFT, 0, "steer", -1.0},
+    {"driving.gear", "gear", CarDataRule::kEdgeUp, 0, RETRO_DEVICE_ID_JOYPAD_UP, 150,
+     NULL, 0},
+    {"driving.gear", "gear", CarDataRule::kEdgeDown, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, 150,
+     NULL, 0},
     {"driving.acceleratorPedal", "position", CarDataRule::kLevelHigh, 20.0,
-     RETRO_DEVICE_ID_JOYPAD_A, 0},
+     RETRO_DEVICE_ID_JOYPAD_A, 0, NULL, 0},
     {"driving.brakeContact", "brakeContact", CarDataRule::kLevelHigh, 0.5,
-     RETRO_DEVICE_ID_JOYPAD_B, 0},
+     RETRO_DEVICE_ID_JOYPAD_B, 0, NULL, 0},
 };
 const CarDataGate kCarGates[] = {
     {"driving.gear", "gear", 3.0},
@@ -314,6 +316,21 @@ void test_car_data_input() {
   CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_LEFT) && !m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
   car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":29.9}}");
   m->poll(3);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_LEFT) && !m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  /* A numeric setting replaces the steering threshold both ways; a
+   * non-numeric one keeps the built-in 30. */
+  app::Settings settings;
+  CHECK(settings.set("steer", "10"));
+  m->apply_settings(settings);
+  car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":15.0}}");
+  m->poll(31);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT) && !m->held(RETRO_DEVICE_ID_JOYPAD_LEFT));
+  car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":-15.0}}");
+  m->poll(32);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_LEFT) && !m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  CHECK(settings.set("steer", "wide"));
+  m->apply_settings(settings);
+  m->poll(33);
   CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_LEFT) && !m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
   /* The pedals: the accelerator past its threshold, the brake on its contact. */
   car_write(dir, "driving.acceleratorPedal", "{\"acceleratorPedal\":{\"position\":50}}");
@@ -375,6 +392,76 @@ void test_car_data_input() {
   p->poll(600);
   CHECK(!p->held(RETRO_DEVICE_ID_JOYPAD_RIGHT) && !p->held(RETRO_DEVICE_ID_JOYPAD_A));
   delete p;
+  delete m;
+  unsetenv("NBT_CDS_DIR");
+  ++g_suites;
+}
+
+/* The mode setting chooses between car data and the pad: "car" mutes the
+ * pad, "pad" mutes car data, and anything else is automatic — the pad
+ * while one is connected, car data otherwise. The keyboard always plays. */
+void test_input_mode() {
+  char dir[64];
+  temp_dir(dir, sizeof(dir));
+  car_write(dir, "driving.gear", "{\"gear\":3}");
+  car_write(dir, "driving.speedActual", "{\"speedActual\":0}");
+  car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":45.0}}");
+  car_write(dir, "driving.acceleratorPedal", "{\"acceleratorPedal\":{\"position\":0}}");
+  car_write(dir, "driving.brakeContact", "{\"brakeContact\":0}");
+  setenv("NBT_CDS_DIR", dir, 1);
+  Profiles profiles;
+  memset(&profiles, 0, sizeof(profiles));
+  profiles.pad[0] = &kXbox;
+  profiles.keyboard = &kKeyboard;
+  static const CarDataGate kStandstill[] = {{"driving.speedActual", "speedActual", 0.0}};
+  static const CarDataProfile kAnyGear = {kCarRules, sizeof(kCarRules) / sizeof(kCarRules[0]),
+                                          kStandstill, 1};
+  profiles.car_data = &kAnyGear;
+  profiles.mode_setting = "input_mode";
+  profiles.car_data_mode = "car";
+  profiles.pad_mode = "pad";
+  PadMapper* m = new PadMapper(profiles);
+  Edges edges;
+  m->set_sink(&edges);
+  app::Settings settings;
+  /* Automatic, no pad: car data plays (the wheel holds right). */
+  CHECK(settings.set("input_mode", "auto"));
+  m->apply_settings(settings);
+  m->poll(0);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  /* Automatic, pad connected: the pad plays, car data is muted. */
+  m->gamepad(pad(NBT_GAMEPAD_SOUTH, NBT_GAMEPAD_FAMILY_XBOX), 1);
+  m->poll(1);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_B) && !m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  /* "car": the pad is muted at once, menu chord included; car data back. */
+  CHECK(settings.set("input_mode", "car"));
+  m->apply_settings(settings);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_B));
+  m->gamepad(pad(NBT_GAMEPAD_GUIDE, NBT_GAMEPAD_FAMILY_XBOX), 2);
+  CHECK(m->poll(2) == kCommandNone && m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  /* "pad": car data is muted at once; the pad plays again. */
+  CHECK(settings.set("input_mode", "pad"));
+  m->apply_settings(settings);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  m->gamepad(pad(NBT_GAMEPAD_SOUTH, NBT_GAMEPAD_FAMILY_XBOX), 3);
+  m->poll(3);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_B) && !m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT));
+  /* The keyboard plays in every mode. */
+  m->host_key('x', true);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->host_key('x', false);
+  /* Automatic again, pad unplugged: car data returns, no stale gear edge
+   * from the muted stretch (the gear changed while "pad" muted it). */
+  car_write(dir, "driving.gear", "{\"gear\":4}");
+  m->poll(4);
+  CHECK(settings.set("input_mode", "auto"));
+  m->apply_settings(settings);
+  nbt_gamepad_wire_state gone;
+  memset(&gone, 0, sizeof(gone));
+  m->gamepad(gone, 5);
+  m->poll(5);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_RIGHT) && !m->held(RETRO_DEVICE_ID_JOYPAD_UP) &&
+        !m->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
   delete m;
   unsetenv("NBT_CDS_DIR");
   ++g_suites;
@@ -673,6 +760,7 @@ int main() {
   test_audio_queue();
   test_pad_mapper();
   test_car_data_input();
+  test_input_mode();
   test_hints();
   test_save_file();
   test_save_writer();
