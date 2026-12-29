@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "nbt/app/log.hpp"
+
 namespace nbt {
 namespace frontend {
 
@@ -40,6 +42,7 @@ bool car_data_number(const char* value, const char* key, double* out) {
 struct CarDataValue {
   const char* name;
   char text[201];
+  uint64_t sequence;
   bool ok;
 };
 
@@ -50,8 +53,9 @@ void car_data_collect(app::CarData* reader, CarDataValue* found, size_t* count,
     if (!strcmp(found[i].name, name)) return;
   }
   found[*count].name = name;
-  found[*count].ok =
-      reader->read(name, found[*count].text, sizeof(found[*count].text), NULL);
+  found[*count].sequence = 0;
+  found[*count].ok = reader->read(name, found[*count].text, sizeof(found[*count].text),
+                                  &found[*count].sequence);
   ++(*count);
 }
 
@@ -99,6 +103,9 @@ PadMapper::PadMapper(const Profiles& profiles)
   memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
   memset(car_threshold_, 0, sizeof(car_threshold_));
   memset(car_threshold_set_, 0, sizeof(car_threshold_set_));
+  memset(car_log_sequence_, 0, sizeof(car_log_sequence_));
+  memset(car_log_seen_, 0, sizeof(car_log_seen_));
+  memset(car_log_ok_, 0, sizeof(car_log_ok_));
   if (profiles_.car_data) car_data_ok_ = car_data_.init();
   app::BackGestureConfig config;
   app::back_gesture_defaults(&config);
@@ -281,6 +288,15 @@ Command PadMapper::poll(uint64_t now_ms) {
   return c;
 }
 
+void PadMapper::set_car_data(const uint32_t (&next)[16], uint64_t now_ms) {
+  if (app::log_debug_enabled() && memcmp(held_[kCarData], next, sizeof(next))) {
+    /* The first two words cover actions 0-63, every libretro joypad. */
+    app::log_debug("car input t=%llu mask=%08x%08x",
+                   static_cast<unsigned long long>(now_ms), next[1], next[0]);
+  }
+  set_source(kCarData, next);
+}
+
 void PadMapper::car_data_poll(uint64_t now_ms) {
   uint32_t next[16] = {0};
   const CarDataProfile* profile = profiles_.car_data;
@@ -289,7 +305,7 @@ void PadMapper::car_data_poll(uint64_t now_ms) {
      * edges forget what they saw, as behind a closed gate. */
     memset(car_seen_, 0, sizeof(car_seen_));
     memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
-    set_source(kCarData, next);
+    set_car_data(next, now_ms);
     return;
   }
   /* Read each distinct property once: the rules and the gates share them. */
@@ -300,6 +316,25 @@ void PadMapper::car_data_poll(uint64_t now_ms) {
   }
   for (size_t i = 0; i < profile->gate_count; ++i) {
     car_data_collect(&car_data_, found, &count, profile->gates[i].property);
+  }
+  /* With the debug log on, each property's raw value as the car gives it,
+   * once per sequence, and a line when it goes missing: the measurement a
+   * threshold or a flickering gate is set from. */
+  if (app::log_debug_enabled()) {
+    for (size_t i = 0; i < count; ++i) {
+      if (found[i].ok &&
+          (!car_log_seen_[i] || !car_log_ok_[i] || car_log_sequence_[i] != found[i].sequence)) {
+        app::log_debug("car data t=%llu %s #%llu %s",
+                       static_cast<unsigned long long>(now_ms), found[i].name,
+                       static_cast<unsigned long long>(found[i].sequence), found[i].text);
+      } else if (!found[i].ok && (!car_log_seen_[i] || car_log_ok_[i])) {
+        app::log_debug("car data t=%llu %s missing",
+                       static_cast<unsigned long long>(now_ms), found[i].name);
+      }
+      car_log_seen_[i] = true;
+      car_log_ok_[i] = found[i].ok;
+      car_log_sequence_[i] = found[i].sequence;
+    }
   }
   /* The gates first: all must match, and a missing value closes the gate.
    * Closed, the edges forget what they saw, so no stale edge fires when
@@ -318,7 +353,7 @@ void PadMapper::car_data_poll(uint64_t now_ms) {
     for (size_t i = 0; i < profile->rule_count && i < kMaxCarDataRules; ++i) {
       car_seen_[i] = false;
     }
-    set_source(kCarData, next);
+    set_car_data(next, now_ms);
     return;
   }
   for (size_t i = 0; i < profile->rule_count && i < kMaxCarDataRules; ++i) {
@@ -338,6 +373,9 @@ void PadMapper::car_data_poll(uint64_t now_ms) {
       case CarDataRule::kLevelLow:
         if (number <= threshold) set_bit(next, rule.action);
         break;
+      case CarDataRule::kLevelEqual:
+        if (number == threshold) set_bit(next, rule.action);
+        break;
       case CarDataRule::kEdgeUp:
         if (car_seen_[i] && number > car_last_[i]) {
           car_pulse_until_[i] = now_ms + rule.pulse_ms;
@@ -348,6 +386,7 @@ void PadMapper::car_data_poll(uint64_t now_ms) {
           car_pulse_until_[i] = now_ms + rule.pulse_ms;
         }
         break;
+      case CarDataRule::kLogOnly:
       default:
         break;
     }
@@ -358,7 +397,7 @@ void PadMapper::car_data_poll(uint64_t now_ms) {
     car_last_[i] = number;
     car_seen_[i] = true;
   }
-  set_source(kCarData, next);
+  set_car_data(next, now_ms);
 }
 
 void PadMapper::refresh(uint64_t now_ms) {

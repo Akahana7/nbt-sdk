@@ -45,7 +45,13 @@ struct PadProfile {
  * all hold before any rule acts (a missing value closes the gate). At most
  * 16 distinct properties, the signed bridge-cds list's own limit. */
 struct CarDataRule {
-  enum Kind { kLevelHigh = 0, kLevelLow, kEdgeUp, kEdgeDown };
+  /* kLevelEqual holds its action while the number equals the threshold:
+   * a coded state (a turn-signal lever's left/right values, say), which
+   * neither level rule alone can pick out of the values either side.
+   * kLogOnly reads (and, with the debug log on, logs) the property but
+   * never drives its action: how a candidate signal is measured on a car
+   * before it is given an input to drive. */
+  enum Kind { kLevelHigh = 0, kLevelLow, kEdgeUp, kEdgeDown, kLogOnly, kLevelEqual };
   const char* property; /* CDS name, e.g. "driving.steeringWheel" */
   const char* key;      /* JSON key in the value, e.g. "angle" */
   int kind;
@@ -160,6 +166,9 @@ class PadMapper {
   void refresh(uint64_t now_ms);
   /* Car data's actions now: the gates, then the rules. */
   void car_data_poll(uint64_t now_ms);
+  /* set_source(kCarData, ...), logging the action mask's changes while the
+   * debug log is on. */
+  void set_car_data(const uint32_t (&next)[16], uint64_t now_ms);
   void hold(Source source, int action, bool on);
   void set_source(Source source, const uint32_t (&next)[16]);
   void command(Command c);
@@ -189,6 +198,12 @@ class PadMapper {
   uint64_t car_pulse_until_[kMaxCarDataRules];
   double car_threshold_[kMaxCarDataRules];
   bool car_threshold_set_[kMaxCarDataRules];
+  /* The last car-data value the debug log showed, per distinct property in
+   * collection order, so a change is logged once and a value going missing
+   * is logged as it happens. */
+  uint64_t car_log_sequence_[kMaxCarDataProperties];
+  bool car_log_seen_[kMaxCarDataProperties];
+  bool car_log_ok_[kMaxCarDataProperties];
 };
 
 }  // namespace frontend

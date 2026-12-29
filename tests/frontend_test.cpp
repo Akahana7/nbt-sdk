@@ -272,6 +272,12 @@ const CarDataRule kCarRules[] = {
      RETRO_DEVICE_ID_JOYPAD_A, 0, NULL, 0},
     {"driving.brakeContact", "brakeContact", CarDataRule::kLevelHigh, 0.5,
      RETRO_DEVICE_ID_JOYPAD_B, 0, NULL, 0},
+    {"driving.shiftIndicator", "shiftIndicator", CarDataRule::kLogOnly, 0,
+     RETRO_DEVICE_ID_JOYPAD_UP, 0, NULL, 0},
+    {"controls.turnSignal", "turnSignal", CarDataRule::kLevelEqual, 1.0,
+     RETRO_DEVICE_ID_JOYPAD_UP, 0, NULL, 0},
+    {"controls.turnSignal", "turnSignal", CarDataRule::kLevelEqual, 2.0,
+     RETRO_DEVICE_ID_JOYPAD_DOWN, 0, NULL, 0},
 };
 const CarDataGate kCarGates[] = {
     {"driving.gear", "gear", 3.0},
@@ -297,6 +303,8 @@ void test_car_data_input() {
   car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":0.0}}");
   car_write(dir, "driving.acceleratorPedal", "{\"acceleratorPedal\":{\"position\":0}}");
   car_write(dir, "driving.brakeContact", "{\"brakeContact\":0}");
+  car_write(dir, "driving.shiftIndicator", "{\"shiftIndicator\":1}");
+  car_write(dir, "controls.turnSignal", "{\"turnSignal\":0}");
   setenv("NBT_CDS_DIR", dir, 1);
   Profiles profiles;
   memset(&profiles, 0, sizeof(profiles));
@@ -341,6 +349,24 @@ void test_car_data_input() {
   car_write(dir, "driving.brakeContact", "{\"brakeContact\":0}");
   m->poll(5);
   CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_A) && !m->held(RETRO_DEVICE_ID_JOYPAD_B));
+  /* A log-only rule never drives its action, however its value moves. */
+  car_write(dir, "driving.shiftIndicator", "{\"shiftIndicator\":2}");
+  m->poll(5);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_UP) && !m->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
+  /* An equal rule holds only on its coded value: 1 is up, 2 is down, and
+   * the resting 0 (and any other value) is neither. */
+  car_write(dir, "controls.turnSignal", "{\"turnSignal\":1}");
+  m->poll(5);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_UP) && !m->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
+  car_write(dir, "controls.turnSignal", "{\"turnSignal\":2}");
+  m->poll(5);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_UP) && m->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
+  car_write(dir, "controls.turnSignal", "{\"turnSignal\":0}");
+  m->poll(5);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_UP) && !m->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
+  car_write(dir, "controls.turnSignal", "{\"turnSignal\":3}");
+  m->poll(5);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_UP) && !m->held(RETRO_DEVICE_ID_JOYPAD_DOWN));
   /* The gate closed: the wheel and the pedals stop acting, and the standard
    * sources keep working. */
   car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":45.0}}");

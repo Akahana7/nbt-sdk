@@ -245,7 +245,8 @@ declared optional in its package (`tools/package.py --bridge 1.6
   (a property, the JSON key in its value, and the action) and gates
   (exact matches that must all hold before any rule acts, a missing value
   closing the gate). A level rule holds its action while the number is
-  past its threshold; an edge rule pulses its action for `pulse_ms` when
+  past its threshold (a `kLevelEqual` rule, while the number equals it —
+  a coded state such as a turn-signal lever's values); an edge rule pulses its action for `pulse_ms` when
   the number rises or falls. A level rule may name a numeric manager
   setting (`threshold_setting`, with `threshold_scale`): the setting's
   value times the scale replaces the threshold, so a steering pair can
@@ -259,7 +260,14 @@ declared optional in its package (`tools/package.py --bridge 1.6
   and the keyboard always play. The mapper polls the values each frame, so a
   rule's action reaches the core like any other source's; the menu is not
   driven by it. The profile names the properties the package subscribes
-  to, at most 16, and the package must sign the same names.
+  to, at most 16, and the package must sign the same names. With the
+  debug log on, the mapper logs each property's raw value once per
+  sequence (`car data t=<ms> <name> #<sequence> <value>`, or `missing`
+  when it goes away) and the car-input action mask as it changes
+  (`car input t=<ms> mask=<actions 63-32><actions 31-0>`), which is the
+  measurement a threshold is set from. A `kLogOnly` rule reads and logs
+  its property the same way but never drives an action, for measuring a
+  candidate signal on a car before giving it an input.
 - **Network** (`net`, signed `--bridge-net tcp:<port>@uap0+wfd0`): NBT Manager
   lets those connections in while the application runs;
   `Lifecycle::net_rules()` is the rules when they are open, else empty.
