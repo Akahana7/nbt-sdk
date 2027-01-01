@@ -493,6 +493,101 @@ void test_input_mode() {
   ++g_suites;
 }
 
+/* Rapid fire shapes a held action into one-frame pulses at the setting's
+ * rate, each action independently; the car-data warning latches on at
+ * its value and clears only at the clear value, whatever the input mode
+ * or gates say. */
+void test_turbo_and_warning() {
+  char dir[64];
+  temp_dir(dir, sizeof(dir));
+  car_write(dir, "driving.gear", "{\"gear\":3}");
+  car_write(dir, "driving.speedActual", "{\"speedActual\":0}");
+  car_write(dir, "driving.steeringWheel", "{\"steeringWheel\":{\"angle\":0.0}}");
+  car_write(dir, "driving.acceleratorPedal", "{\"acceleratorPedal\":{\"position\":0}}");
+  car_write(dir, "driving.brakeContact", "{\"brakeContact\":0}");
+  car_write(dir, "driving.shiftIndicator", "{\"shiftIndicator\":0}");
+  car_write(dir, "controls.turnSignal", "{\"turnSignal\":0}");
+  setenv("NBT_CDS_DIR", dir, 1);
+  static const TurboRule kTurbo[] = {{RETRO_DEVICE_ID_JOYPAD_A, "turbo_a"},
+                                     {RETRO_DEVICE_ID_JOYPAD_B, "turbo_b"}};
+  static const CarDataWarning kWarning = {"driving.gear", "gear", 4.0, 3.0,
+                                          "WARNING: IN DRIVE", "Play only in a safe place"};
+  static const CarDataGate kStandstill[] = {{"driving.speedActual", "speedActual", 0.0}};
+  static const CarDataProfile kProfile = {kCarRules, sizeof(kCarRules) / sizeof(kCarRules[0]),
+                                          kStandstill, 1};
+  Profiles profiles;
+  memset(&profiles, 0, sizeof(profiles));
+  profiles.pad[0] = &kXbox;
+  profiles.keyboard = &kKeyboard;
+  profiles.car_data = &kProfile;
+  profiles.mode_setting = "input_mode";
+  profiles.car_data_mode = "car";
+  profiles.pad_mode = "pad";
+  profiles.turbo = kTurbo;
+  profiles.turbo_count = 2;
+  profiles.warning = &kWarning;
+  PadMapper* m = new PadMapper(profiles);
+  app::Settings settings;
+  /* Off (and absent): a plain hold. */
+  CHECK(settings.set("turbo_a", "off"));
+  m->apply_settings(settings);
+  m->host_key('x', true);
+  m->poll(0);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->poll(100);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->host_key('x', false);
+  /* 30/s: on for a frame, off for a frame, from the press. */
+  CHECK(settings.set("turbo_a", "30"));
+  m->apply_settings(settings);
+  m->poll(1000);
+  m->host_key('x', true);
+  m->poll(1000);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->poll(1017);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->poll(1033);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->poll(1050);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  /* 10/s on B while A stays 30/s: independent periods (100 ms, 33 ms). */
+  CHECK(settings.set("turbo_b", "10"));
+  m->apply_settings(settings);
+  m->gamepad(pad(NBT_GAMEPAD_SOUTH, NBT_GAMEPAD_FAMILY_XBOX), 2000);
+  m->poll(2000);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_B) && m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->poll(2017);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_B) && !m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->poll(2033);
+  CHECK(!m->held(RETRO_DEVICE_ID_JOYPAD_B) && m->held(RETRO_DEVICE_ID_JOYPAD_A));
+  m->poll(2100);
+  CHECK(m->held(RETRO_DEVICE_ID_JOYPAD_B));
+  m->host_key('x', false);
+  m->gamepad(pad(0, NBT_GAMEPAD_FAMILY_XBOX), 2200);
+  /* The warning: park is quiet, drive shows it, neutral and reverse keep
+   * it, park clears it -- also in pad mode and moving (gate closed). */
+  CHECK(settings.set("input_mode", "pad"));
+  m->apply_settings(settings);
+  m->poll(3000);
+  CHECK(!m->warning());
+  car_write(dir, "driving.gear", "{\"gear\":4}");
+  m->poll(3001);
+  CHECK(m->warning() && !strcmp(m->warning()->text, "WARNING: IN DRIVE"));
+  car_write(dir, "driving.speedActual", "{\"speedActual\":10}");
+  car_write(dir, "driving.gear", "{\"gear\":1}");
+  m->poll(3002);
+  CHECK(m->warning());
+  car_write(dir, "driving.gear", "{\"gear\":2}");
+  m->poll(3003);
+  CHECK(m->warning());
+  car_write(dir, "driving.gear", "{\"gear\":3}");
+  m->poll(3004);
+  CHECK(!m->warning());
+  delete m;
+  unsetenv("NBT_CDS_DIR");
+  ++g_suites;
+}
+
 void test_hints() {
   CHECK(!strcmp(pad_button_name(NBT_GAMEPAD_FAMILY_XBOX, NBT_GAMEPAD_SOUTH), "A"));
   CHECK(!strcmp(pad_button_name(NBT_GAMEPAD_FAMILY_DUALSHOCK4, NBT_GAMEPAD_EAST), "Circle"));
@@ -787,6 +882,7 @@ int main() {
   test_pad_mapper();
   test_car_data_input();
   test_input_mode();
+  test_turbo_and_warning();
   test_hints();
   test_save_file();
   test_save_writer();

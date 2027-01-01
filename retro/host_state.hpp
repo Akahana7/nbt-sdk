@@ -105,6 +105,7 @@ struct Host {
   /* The menus are drawn when what they show changed (and now and then):
    * a list nobody touches costs the GPU nothing. */
   bool screen_dirty;
+  bool warning_shown; /* the car-data warning as last drawn */
   uint64_t drawn_ms;
   bool quit;
 

@@ -95,7 +95,8 @@ PadMapper::PadMapper(const Profiles& profiles)
       now_ms_(0),
       pending_(kCommandNone),
       mode_(0),
-      car_data_ok_(false) {
+      car_data_ok_(false),
+      warning_on_(false) {
   memset(held_, 0, sizeof(held_));
   pulse_until_[0] = pulse_until_[1] = 0;
   memset(car_last_, 0, sizeof(car_last_));
@@ -103,10 +104,14 @@ PadMapper::PadMapper(const Profiles& profiles)
   memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
   memset(car_threshold_, 0, sizeof(car_threshold_));
   memset(car_threshold_set_, 0, sizeof(car_threshold_set_));
+  memset(turbo_rate_, 0, sizeof(turbo_rate_));
+  memset(turbo_since_, 0, sizeof(turbo_since_));
+  memset(turbo_active_, 0, sizeof(turbo_active_));
+  memset(turbo_on_, 0, sizeof(turbo_on_));
   memset(car_log_sequence_, 0, sizeof(car_log_sequence_));
   memset(car_log_seen_, 0, sizeof(car_log_seen_));
   memset(car_log_ok_, 0, sizeof(car_log_ok_));
-  if (profiles_.car_data) car_data_ok_ = car_data_.init();
+  if (profiles_.car_data || profiles_.warning) car_data_ok_ = car_data_.init();
   app::BackGestureConfig config;
   app::back_gesture_defaults(&config);
   back_.configure(config);
@@ -142,6 +147,20 @@ void PadMapper::apply_settings(const app::Settings& settings) {
       memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
     }
   }
+  /* Rapid-fire rates: a plain number is presses per second; "off", an
+   * absent or non-numeric value, or a rate past one press a frame at
+   * 60 fps is off or clamped to that. */
+  for (size_t i = 0; i < profiles_.turbo_count && i < kMaxTurboRules; ++i) {
+    turbo_rate_[i] = 0;
+    const char* text =
+        profiles_.turbo[i].rate_setting ? settings.get(profiles_.turbo[i].rate_setting) : NULL;
+    if (!text) continue;
+    char* end = NULL;
+    const long rate = strtol(text, &end, 10);
+    if (end == text || *end != '\0' || rate <= 0) continue;
+    turbo_rate_[i] = rate > 30 ? 30 : static_cast<int>(rate);
+  }
+  turbo_poll(now_ms_);
   const CarDataProfile* profile = profiles_.car_data;
   if (!profile) return;
   for (size_t i = 0; i < profile->rule_count && i < kMaxCarDataRules; ++i) {
@@ -177,6 +196,7 @@ void PadMapper::set_source(Source source, const uint32_t (&next)[16]) {
     }
     held_[source][word] = next[word];
   }
+  turbo_poll(now_ms_);
 }
 
 void PadMapper::hold(Source source, int action, bool on) {
@@ -283,6 +303,7 @@ void PadMapper::host_key(int key, bool down) {
 Command PadMapper::poll(uint64_t now_ms) {
   refresh(now_ms);
   car_data_poll(now_ms);
+  turbo_poll(now_ms);
   const Command c = pending_;
   pending_ = kCommandNone;
   return c;
@@ -300,22 +321,27 @@ void PadMapper::set_car_data(const uint32_t (&next)[16], uint64_t now_ms) {
 void PadMapper::car_data_poll(uint64_t now_ms) {
   uint32_t next[16] = {0};
   const CarDataProfile* profile = profiles_.car_data;
-  if (!profile || !car_data_ok_ || !car_data_active()) {
-    /* Muted by the mode setting (or unavailable): nothing held, and the
-     * edges forget what they saw, as behind a closed gate. */
+  if ((!profile && !profiles_.warning) || !car_data_ok_) {
     memset(car_seen_, 0, sizeof(car_seen_));
     memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
     set_car_data(next, now_ms);
     return;
   }
-  /* Read each distinct property once: the rules and the gates share them. */
+  /* Read each distinct property once: the rules, the gates and the
+   * warning share them. The warning is read even while the mode setting
+   * mutes car-data input: it warns about the car, not about input. */
   CarDataValue found[kMaxCarDataProperties];
   size_t count = 0;
-  for (size_t i = 0; i < profile->rule_count; ++i) {
-    car_data_collect(&car_data_, found, &count, profile->rules[i].property);
+  if (profile) {
+    for (size_t i = 0; i < profile->rule_count; ++i) {
+      car_data_collect(&car_data_, found, &count, profile->rules[i].property);
+    }
+    for (size_t i = 0; i < profile->gate_count; ++i) {
+      car_data_collect(&car_data_, found, &count, profile->gates[i].property);
+    }
   }
-  for (size_t i = 0; i < profile->gate_count; ++i) {
-    car_data_collect(&car_data_, found, &count, profile->gates[i].property);
+  if (profiles_.warning) {
+    car_data_collect(&car_data_, found, &count, profiles_.warning->property);
   }
   /* With the debug log on, each property's raw value as the car gives it,
    * once per sequence, and a line when it goes missing: the measurement a
@@ -335,6 +361,30 @@ void PadMapper::car_data_poll(uint64_t now_ms) {
       car_log_ok_[i] = found[i].ok;
       car_log_sequence_[i] = found[i].sequence;
     }
+  }
+  /* The warning latch: on at or past its value, off only at the clear
+   * value, unchanged by anything between or by a missing value. */
+  if (profiles_.warning) {
+    const char* text = car_data_value(found, count, profiles_.warning->property);
+    double number = 0;
+    if (text && car_data_number(text, profiles_.warning->key, &number)) {
+      if (number >= profiles_.warning->show_at_or_above) {
+        if (!warning_on_) app::log_info("car warning on: %s", profiles_.warning->text);
+        warning_on_ = true;
+      } else if (number == profiles_.warning->clear_value) {
+        if (warning_on_) app::log_info("car warning off");
+        warning_on_ = false;
+      }
+    }
+  }
+  if (!profile || !car_data_active() || warning_on_) {
+    /* Muted by the mode setting, by the warning latch (in drive, until
+     * back in park), or no input profile: nothing held, and
+     * the edges forget what they saw, as behind a closed gate. */
+    memset(car_seen_, 0, sizeof(car_seen_));
+    memset(car_pulse_until_, 0, sizeof(car_pulse_until_));
+    set_car_data(next, now_ms);
+    return;
   }
   /* The gates first: all must match, and a missing value closes the gate.
    * Closed, the edges forget what they saw, so no stale edge fires when
@@ -418,11 +468,37 @@ void PadMapper::refresh(uint64_t now_ms) {
   }
 }
 
-bool PadMapper::held(int action) const {
+bool PadMapper::raw_held(int action) const {
   for (int s = 0; s < kSources; ++s) {
     if (has_bit(held_[s], action)) return true;
   }
   return false;
+}
+
+void PadMapper::turbo_poll(uint64_t now_ms) {
+  for (size_t i = 0; i < profiles_.turbo_count && i < kMaxTurboRules; ++i) {
+    if (turbo_rate_[i] <= 0 || !raw_held(profiles_.turbo[i].action)) {
+      turbo_active_[i] = false;
+      turbo_on_[i] = false;
+      continue;
+    }
+    if (!turbo_active_[i]) {
+      turbo_active_[i] = true;
+      turbo_since_[i] = now_ms;
+    }
+    /* One frame (17 ms) on per period: 30/s every 33 ms, 20 every 50,
+     * 15 every 67, 10 every 100, at the 60 fps the host polls. */
+    const uint64_t period = static_cast<uint64_t>((1000 + turbo_rate_[i] / 2) / turbo_rate_[i]);
+    turbo_on_[i] = period > 0 && (now_ms - turbo_since_[i]) % period < 17;
+  }
+}
+
+bool PadMapper::held(int action) const {
+  if (!raw_held(action)) return false;
+  for (size_t i = 0; i < profiles_.turbo_count && i < kMaxTurboRules; ++i) {
+    if (profiles_.turbo[i].action == action && turbo_rate_[i] > 0) return turbo_on_[i];
+  }
+  return true;
 }
 
 bool PadMapper::take_pad_change() {

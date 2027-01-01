@@ -38,8 +38,8 @@ WARN := -Wall -Wextra -Wno-unused-parameter
 HOST_CFLAGS := -std=gnu99 -O2 $(WARN) $(CFLAGS)
 HOST_CXXFLAGS := -std=c++11 -O2 $(WARN) -fno-exceptions -fno-rtti $(CXXFLAGS)
 ASAN_FLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
-ASAN_CFLAGS := -std=gnu99 $(WARN) $(ASAN_FLAGS)
-ASAN_CXXFLAGS := -std=c++11 $(WARN) -fno-exceptions -fno-rtti $(ASAN_FLAGS)
+ASAN_CFLAGS := -std=gnu99 $(WARN) $(ASAN_FLAGS) $(CFLAGS)
+ASAN_CXXFLAGS := -std=c++11 $(WARN) -fno-exceptions -fno-rtti $(ASAN_FLAGS) $(CXXFLAGS)
 HOST_LDLIBS := -lX11 -lEGL -lGLESv2 -lm -ldl -lpthread
 
 # nbt-runner (runner/runner.mk), with the QNX SDP, and the SDK built for it.

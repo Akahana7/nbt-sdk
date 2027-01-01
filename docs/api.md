@@ -268,6 +268,15 @@ declared optional in its package (`tools/package.py --bridge 1.6
   measurement a threshold is set from. A `kLogOnly` rule reads and logs
   its property the same way but never drives an action, for measuring a
   candidate signal on a car before giving it an input.
+  `Profiles` may also name `TurboRule`s (an action and a numeric setting
+  of presses per second; absent, non-numeric or "off" holds plainly):
+  while any source holds the action, `PadMapper::held` shapes it into
+  one-frame pulses at that rate, which is what the retro host reads.
+  And a `CarDataWarning` (a property, a value it shows at or past, the
+  exact value that clears it, and up to two ASCII lines) latches a
+  warning the retro host draws over the game and menus; it is read
+  whatever the input mode and gates say, and a missing value leaves the
+  latch as it is.
 - **Network** (`net`, signed `--bridge-net tcp:<port>@uap0+wfd0`): NBT Manager
   lets those connections in while the application runs;
   `Lifecycle::net_rules()` is the rules when they are open, else empty.

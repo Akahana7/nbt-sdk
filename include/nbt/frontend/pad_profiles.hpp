@@ -80,6 +80,35 @@ struct CarDataProfile {
 
 enum { kMaxCarDataRules = 32, kMaxCarDataProperties = 16 };
 
+/* Rapid fire for one action, from a numeric manager setting naming the
+ * rate in presses per second ("10", "15", "20", "30"); an absent,
+ * non-numeric or non-positive value ("off") holds the action as before.
+ * While any source holds the action, PadMapper::held shapes it into
+ * one-frame pulses at that rate (the front end polls each frame), so the
+ * retro host's input state rapid-fires; the sink still sees the plain
+ * hold. Each action's phase starts when it is first held. */
+struct TurboRule {
+  int action;
+  const char* rate_setting;
+};
+enum { kMaxTurboRules = 8 };
+
+/* A latched warning from car data, for the front end to draw over the
+ * game: it shows when the number reaches show_at_or_above and stays
+ * until the number is exactly clear_value (a gear leaving park for
+ * drive, say, through neutral or reverse on the way back). It is read
+ * whatever the input mode and gates say: it warns about the car, not
+ * about input. A missing value leaves the latch as it is. The text is
+ * up to two lines of ASCII for the overlay font. */
+struct CarDataWarning {
+  const char* property;
+  const char* key;
+  double show_at_or_above;
+  double clear_value;
+  const char* text;
+  const char* text2; /* NULL: one line */
+};
+
 /* How the iDrive controller plays: its keys, the knob's detents (each holds
  * its action for pulse_ms) and BACK: a tap is back_tap's action, a hold the
  * menu, a long hold quits (before NBT Manager's own escape). */
@@ -118,6 +147,10 @@ struct Profiles {
   const char* mode_setting;
   const char* car_data_mode;
   const char* pad_mode;
+  /* Rapid fire (NULL/0: none) and the car-data warning (NULL: none). */
+  const TurboRule* turbo;
+  size_t turbo_count;
+  const CarDataWarning* warning;
 };
 
 enum Command { kCommandNone = 0, kCommandMenu, kCommandQuit };
@@ -146,7 +179,13 @@ class PadMapper {
   /* Ends pulses and fires BACK holds; returns a command once. */
   Command poll(uint64_t now_ms);
 
+  /* Whether the action is down now, rapid-fire shaped when a TurboRule
+   * rates it (see TurboRule). */
   bool held(int action) const;
+  /* The warning to draw now, or NULL (see CarDataWarning). */
+  const CarDataWarning* warning() const {
+    return warning_on_ ? profiles_.warning : NULL;
+  }
   /* The pad in use: its NBT_GAMEPAD_FAMILY_*, or -1 with none connected. */
   int pad_family() const { return family_; }
   /* True once after a pad was connected, changed family or was unplugged. */
@@ -169,6 +208,9 @@ class PadMapper {
   /* set_source(kCarData, ...), logging the action mask's changes while the
    * debug log is on. */
   void set_car_data(const uint32_t (&next)[16], uint64_t now_ms);
+  /* Recomputes each rapid-fire action's pulse at now_ms. */
+  void turbo_poll(uint64_t now_ms);
+  bool raw_held(int action) const;
   void hold(Source source, int action, bool on);
   void set_source(Source source, const uint32_t (&next)[16]);
   void command(Command c);
@@ -201,6 +243,13 @@ class PadMapper {
   /* The last car-data value the debug log showed, per distinct property in
    * collection order, so a change is logged once and a value going missing
    * is logged as it happens. */
+  /* Rapid fire: the rate each rule's setting gave (0: off), when the
+   * action was first held, and whether its pulse is on now. */
+  int turbo_rate_[kMaxTurboRules];
+  uint64_t turbo_since_[kMaxTurboRules];
+  bool turbo_active_[kMaxTurboRules];
+  bool turbo_on_[kMaxTurboRules];
+  bool warning_on_;
   uint64_t car_log_sequence_[kMaxCarDataProperties];
   bool car_log_seen_[kMaxCarDataProperties];
   bool car_log_ok_[kMaxCarDataProperties];

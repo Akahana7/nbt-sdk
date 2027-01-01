@@ -300,6 +300,10 @@ void input(Host& h, uint64_t now) {
     }
   }
   const frontend::Command command = h.mapper.poll(now);
+  if ((h.mapper.warning() != NULL) != h.warning_shown) {
+    h.warning_shown = h.mapper.warning() != NULL;
+    h.screen_dirty = true; /* the warning appeared or cleared: redraw */
+  }
   if (h.mapper.take_pad_change()) {
     const int family = h.mapper.pad_family();
     if (family >= 0) {
@@ -326,6 +330,21 @@ void draw(Host& h, uint64_t now) {
     h.overlay.text(w - tw - line * 3 / 4, line * 3 / 4, scale, fps, 0xffffffffu);
   }
   h.menu.draw(h.overlay, w, wh);
+  /* The car-data warning (Profiles::warning), over the game and the menu
+   * alike: it is about the car, so it shows in every input mode and
+   * while the menus are up. */
+  if (const frontend::CarDataWarning* warning = h.mapper.warning()) {
+    const int tw1 = frontend::Overlay::text_width(warning->text, scale);
+    const int tw2 = warning->text2 ? frontend::Overlay::text_width(warning->text2, scale) : 0;
+    const int tw = tw1 > tw2 ? tw1 : tw2;
+    const int lines = warning->text2 ? 2 : 1;
+    const int x = (w - tw) / 2, y = (wh - lines * line) / 2;
+    h.overlay.box(x - line, y - line / 2, tw + 2 * line, lines * line + line, 0x8f1d1dd8u);
+    h.overlay.text((w - tw1) / 2, y, scale, warning->text, 0xffffffffu);
+    if (warning->text2) {
+      h.overlay.text((w - tw2) / 2, y + line, scale, warning->text2, 0xffffffffu);
+    }
+  }
   if (h.notice[0] && now < h.notice_until_ms) {
     const int tw = frontend::Overlay::text_width(h.notice, scale);
     const int x = (w - tw) / 2, y = wh - 3 * line;
@@ -505,6 +524,7 @@ Host::Host(const HostConfig& c)
       notice_until_ms(0),
       sample_count(0),
       screen_dirty(true),
+      warning_shown(false),
       drawn_ms(0),
       quit(false),
       phone_window(0),
